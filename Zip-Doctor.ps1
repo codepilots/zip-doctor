@@ -8,7 +8,9 @@ ZIP, including nested ZIP filenames and separators, are limited to 60 UTF-16
 code units. The outer ZIP filename and its Windows directory are not counted;
 the outer ZIP is renamed only if its name is invalid (for example, contains a
 comma). Extensions are preserved when space permits; ZIP extensions are
-always preserved.
+always preserved. When a path is too long, nested ZIP filenames are shortened
+first, then the folders containing them, and the entries inside nested ZIPs
+only as a last resort.
 
 Changed archives receive a root zip-doctor.txt audit log. Unchanged archives
 are not rewritten. Existing doctor logs are appended on subsequent repairs.
@@ -159,6 +161,11 @@ function New-Node {
         Archive = $null
         Tail = 0
         Minimum = 1
+        DesiredTail = 0
+        Desired = 1
+        KeepTail = 0
+        Keep = 1
+        ShortestName = 1
     }
 }
 
@@ -324,6 +331,7 @@ function Measure-Tree {
     param($Node, [int] $NameWidth = 1)
     $minimumName = $NameWidth
     if ($Node.Kind -eq 'Archive') { $minimumName = [Math]::Max(5, $NameWidth + 4) }
+    $Node.ShortestName = $minimumName
     if (-not $script:Compact -and $Node.Kind -ne 'Log' -and $null -ne $Node.Name) {
         # Reserve a readable stem plus extension so parent folders cannot consume the whole budget.
         $safe = Get-SafeName $Node.Name
@@ -334,16 +342,37 @@ function Measure-Tree {
     }
     if ($Node.Kind -eq 'Log') { $minimumName = $script:LogName.Length }
     $maxChild = 0
+    $maxDesired = 0
+    $maxKeep = 0
     $width = (Get-Base36 ($Node.Children.Count + 1)).Length
     foreach ($child in $Node.Children) {
         Measure-Tree $child $width
         $maxChild = [Math]::Max($maxChild, $child.Minimum)
+        $maxDesired = [Math]::Max($maxDesired, $child.Desired)
+        $maxKeep = [Math]::Max($maxKeep, $child.Keep)
     }
     if ($Node.Kind -eq 'Archive' -and $Node.NeedsLog) {
         $maxChild = [Math]::Max($maxChild, $script:LogName.Length)
+        $maxDesired = [Math]::Max($maxDesired, $script:LogName.Length)
+        $maxKeep = [Math]::Max($maxKeep, $script:LogName.Length)
     }
+    $Node.Tail = 0
+    $Node.DesiredTail = 0
+    $Node.KeepTail = 0
     if ($maxChild -gt 0) { $Node.Tail = 1 + $maxChild }
+    if ($maxDesired -gt 0) { $Node.DesiredTail = 1 + $maxDesired }
+    if ($maxKeep -gt 0) { $Node.KeepTail = 1 + $maxKeep }
     $Node.Minimum = $minimumName + $Node.Tail
+    # Length needed to keep this node and everything beneath it unshortened.
+    $desiredName = $script:LogName.Length
+    if ($Node.Kind -ne 'Log' -and $null -ne $Node.Name) { $desiredName = (Get-SafeName $Node.Name).Length }
+    $Node.Desired = [Math]::Max($Node.Minimum, $desiredName + $Node.DesiredTail)
+    # Length needed to keep nested ZIP contents unshortened when nested ZIP names
+    # and the folders leading to them are shortened first.
+    if ($Node.Kind -eq 'Archive') { $keep = $Node.ShortestName + $Node.DesiredTail }
+    elseif ($Node.Kind -eq 'Directory') { $keep = $minimumName + $Node.KeepTail }
+    else { $keep = $Node.Minimum }
+    $Node.Keep = [Math]::Min($Node.Desired, $keep)
 }
 
 function Set-TreeNames {
@@ -358,7 +387,17 @@ function Set-TreeNames {
             $child.NewName = $script:LogName
         }
         else {
-            $budget = $script:Limit - $Prefix.Length - [int]($Prefix -ne '') - $child.Tail
+            $available = $script:Limit - $Prefix.Length - [int]($Prefix -ne '')
+            $budget = $available - $child.Tail
+            # Shorten nested ZIP names, then folders leading to them, before nested ZIP contents.
+            if ($child.Kind -eq 'Archive') {
+                $preferred = [Math]::Max($available - $child.DesiredTail, $child.ShortestName)
+                $budget = [Math]::Min($budget, $preferred)
+            }
+            elseif ($child.Kind -eq 'Directory') {
+                $preferred = [Math]::Max($available - $child.KeepTail, $child.Minimum - $child.Tail)
+                $budget = [Math]::Min($budget, $preferred)
+            }
             $child.NewName = Get-UniqueName $child.Name $budget $used $Node.Children.Count ($child.Kind -eq 'Archive')
         }
         $childPrefix = $child.NewName

@@ -169,6 +169,30 @@ try {
     Assert ($leaf -notmatch ' \.txt$') "Shortened stem kept a trailing space: $($shortened[0])"
     Write-Host 'PASS: long folder and file share the budget; extension kept'
 
+    $preferNested = Join-Path $work 'prefer-nested'
+    [void][IO.Directory]::CreateDirectory($preferNested)
+    $innerFile = 'some folder/another long file name two.txt'
+    $preferInner = Join-Path $work 'prefer-inner.zip'
+    New-Zip $preferInner ([ordered]@{ $innerFile = 'payload:prefer' })
+    New-Zip (Join-Path $preferNested 'p.zip') ([ordered]@{
+        ('a long directory name/' + ('n' * 40) + '.zip') = [IO.File]::ReadAllBytes($preferInner)
+    })
+    & $doctor -Directory $preferNested
+    $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $preferNested 'p.zip'))
+    try {
+        $nestedEntry = @($zip.Entries | Where-Object { $_.FullName -like '*.zip' })[0]
+        Assert ($nestedEntry.FullName.StartsWith('a long dire')) "Parent folder over-shortened: $($nestedEntry.FullName)"
+        $memory = New-Object IO.MemoryStream
+        $stream = $nestedEntry.Open()
+        try { $stream.CopyTo($memory) } finally { $stream.Dispose() }
+        $nested = New-Object IO.Compression.ZipArchive($memory)
+        try { $innerNames = @($nested.Entries | ForEach-Object { $_.FullName }) } finally { $nested.Dispose() }
+    } finally { $zip.Dispose() }
+    Assert ($innerNames -ccontains $innerFile) "Entry inside nested ZIP was shortened: $($innerNames -join ', ')"
+    $preferLog = [IO.File]::ReadAllText((Join-Path $preferNested 'zip-doctor-summary.md'))
+    Assert (-not $preferLog.Contains('Nested ZIP')) "Nested ZIP contents reported as changed: $preferLog"
+    Write-Host 'PASS: nested ZIP name and parent folder shortened in preference to its contents'
+
     $complex = Join-Path $work 'complex'
     [void][IO.Directory]::CreateDirectory($complex)
     $innerPath = Join-Path $work 'inner.zip'
