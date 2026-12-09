@@ -3,11 +3,12 @@
 Repairs ZIP entry names, nested ZIPs, and Windows-incompatible paths.
 .DESCRIPTION
 Scans ZIP files directly inside Directory (not its subdirectories).
-Removes __MACOSX directories at every archive depth. Counts the outer ZIP
-filename, separators, nested ZIP filenames, and entry paths toward a maximum
-of 60 UTF-16 code units. The containing Windows directory is not counted.
-Outer ZIPs can therefore be renamed too. Extensions are preserved when space
-permits; ZIP extensions are always preserved.
+Removes __MACOSX directories at every archive depth. Paths inside each outer
+ZIP, including nested ZIP filenames and separators, are limited to 60 UTF-16
+code units. The outer ZIP filename and its Windows directory are not counted;
+the outer ZIP is renamed only if its name is invalid (for example, contains a
+comma). Extensions are preserved when space permits; ZIP extensions are
+always preserved.
 
 Changed archives receive a root zip-doctor.txt audit log. Unchanged archives
 are not rewritten. Existing doctor logs are appended on subsequent repairs.
@@ -194,7 +195,8 @@ function Get-FittedName {
     param([string] $Name, [int] $Budget, [string] $Suffix = '')
     $extension = [IO.Path]::GetExtension($Name)
     $stem = $Name.Substring(0, $Name.Length - $extension.Length)
-    if ($stem.Length -eq 0) { $stem = '_' }
+    # Dotfiles such as .gitignore are all stem, not all extension.
+    if ($stem.Length -eq 0) { $stem = $Name; $extension = '' }
     if ($extension.Length + $Suffix.Length + 1 -le $Budget) {
         $length = [Math]::Min($stem.Length, $Budget - $extension.Length - $Suffix.Length)
         $prefix = (Get-NamePrefix $stem $length).TrimEnd(' ', '.')
@@ -270,7 +272,7 @@ function Read-ZipTree {
             $Node.Removals.Add("Removed '$originalName' (__MACOSX).")
             continue
         }
-        if (5 + 2 * $parts.Count -gt $script:Limit) {
+        if (2 * $parts.Count - 1 -gt $script:Limit) {
             throw "Entry '$originalName' has too many path components to fit within 60 characters."
         }
         $parent = $Node
@@ -327,7 +329,7 @@ function Measure-Tree {
         $safe = Get-SafeName $Node.Name
         $extension = ''
         if ($Node.Kind -ne 'Directory') { $extension = [IO.Path]::GetExtension($safe) }
-        if ($extension.Length -gt 10) { $extension = '' }
+        if ($extension.Length -gt 10 -or $extension -eq $safe) { $extension = '' }
         $minimumName = [Math]::Max($minimumName, [Math]::Min($safe.Length, 8 + $extension.Length))
     }
     if ($Node.Kind -eq 'Log') { $minimumName = $script:LogName.Length }
@@ -356,10 +358,12 @@ function Set-TreeNames {
             $child.NewName = $script:LogName
         }
         else {
-            $budget = $script:Limit - $Prefix.Length - 1 - $child.Tail
+            $budget = $script:Limit - $Prefix.Length - [int]($Prefix -ne '') - $child.Tail
             $child.NewName = Get-UniqueName $child.Name $budget $used $Node.Children.Count ($child.Kind -eq 'Archive')
         }
-        Set-TreeNames $child ($Prefix + '/' + $child.NewName)
+        $childPrefix = $child.NewName
+        if ($Prefix -ne '') { $childPrefix = $Prefix + '/' + $child.NewName }
+        Set-TreeNames $child $childPrefix
     }
 }
 
@@ -473,7 +477,7 @@ $report = New-Object 'System.Collections.Generic.List[string]'
 $report.Add('# ZIP Doctor summary')
 $report.Add('')
 $report.Add('Run (UTC): ' + [DateTime]::UtcNow.ToString('o'))
-$report.Add('Limit: 60 characters, including the outer ZIP filename and nested ZIP paths; excluding the containing Windows directory.')
+$report.Add('Limit: 60 characters for paths inside each outer ZIP, including nested ZIP paths; the outer ZIP filename is not counted.')
 $report.Add('')
 $failures = 0
 if ($zipFiles.Count -eq 0) { $report.Add('No ZIP files found.') }
@@ -496,8 +500,9 @@ foreach ($file in $zipFiles) {
                     Measure-Tree $root
                     $available = New-Object 'System.Collections.Generic.HashSet[string]' ($occupied, [StringComparer]::OrdinalIgnoreCase)
                     [void] $available.Remove($file.Name)
-                    $root.NewName = Get-UniqueName $file.Name ($script:Limit - $root.Tail) $available $available.Count $true
-                    Set-TreeNames $root $root.NewName
+                    # The outer name is outside the limit; it is only renamed if it is invalid.
+                    $root.NewName = Get-UniqueName $file.Name 255 $available $available.Count $true
+                    Set-TreeNames $root ''
                     Collect-Changes $root $root
                     if ($root.Name -cne $root.NewName) {
                         $root.Changes.Insert(0, "Renamed outer ZIP '$($root.Name)' -> '$($root.NewName)'.")

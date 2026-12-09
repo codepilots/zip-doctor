@@ -53,7 +53,8 @@ function New-Zip([string] $Path, $Entries) {
 function Read-AllZip($Zip, [string] $Prefix, $Payloads, $Logs) {
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($entry in $Zip.Entries) {
-        $full = $Prefix + '/' + $entry.FullName.TrimEnd('/')
+        $full = $entry.FullName.TrimEnd('/')
+        if ($Prefix -ne '') { $full = $Prefix + '/' + $full }
         Assert ($full.Length -le 60) "Path exceeds 60: $full ($($full.Length))"
         Assert (-not $entry.FullName.Contains('\')) "Backslash remains: $full"
         Assert ($seen.Add($entry.FullName.TrimEnd('/'))) "Case-insensitive duplicate: $full"
@@ -87,7 +88,7 @@ function Inspect([string] $Path) {
     $payloads = New-Object 'System.Collections.Generic.List[string]'
     $logs = New-Object 'System.Collections.Generic.List[string]'
     $zip = [IO.Compression.ZipFile]::OpenRead($Path)
-    try { Read-AllZip $zip ([IO.Path]::GetFileName($Path)) $payloads $logs }
+    try { Read-AllZip $zip '' $payloads $logs }
     finally { $zip.Dispose() }
     [pscustomobject]@{ Payloads = $payloads; Logs = $logs }
 }
@@ -136,8 +137,11 @@ try {
     [void][IO.Directory]::CreateDirectory($exact)
     $small = Join-Path $work 'small.zip'
     New-Zip $small ([ordered]@{ 'a' = 'payload:exact' })
-    $exactZip = Join-Path $exact (('a' * 48) + '.zip')
-    New-Zip $exactZip ([ordered]@{ 'b.zip' = [IO.File]::ReadAllBytes($small) })
+    $exactZip = Join-Path $exact (('a' * 70) + '.zip')
+    New-Zip $exactZip ([ordered]@{
+        (('b' * 54) + '.zip') = [IO.File]::ReadAllBytes($small)
+        'project/.gitignore' = 'payload:dotfile'
+    })
     $emptyZip = Join-Path $exact 'empty.zip'
     New-Zip $emptyZip ([ordered]@{})
     $userLogZip = Join-Path $exact 'user-log.zip'
@@ -148,7 +152,7 @@ try {
     foreach ($path in $hashes.Keys) { Assert ((Get-FileHash -LiteralPath $path).Hash -eq $hashes[$path]) "Valid archive unnecessarily rewritten: $path" }
     $inspection = Inspect $exactZip
     Assert ($inspection.Payloads.Contains('payload:exact')) 'Exact-60 nested path lost'
-    Write-Host 'PASS: exact 60-character nested path, empty ZIP and unrelated log are unchanged'
+    Write-Host 'PASS: long outer name not counted; exact 60-character nested path, dotfile, empty ZIP and unrelated log are unchanged'
 
     $readable = Join-Path $work 'readable'
     [void][IO.Directory]::CreateDirectory($readable)
@@ -203,6 +207,7 @@ try {
     & $doctor -Directory $complex
     $result = @(Get-ChildItem -LiteralPath $complex -Filter '*.zip')
     Assert ($result.Count -eq 1) 'Expected exactly one repaired outer ZIP'
+    Assert ($result[0].Name -ceq (('outer_' * 12) + '.zip')) "Outer ZIP should only have commas replaced: $($result[0].Name)"
     $inspection = Inspect $result[0].FullName
     $expected = @('payload:deep','payload:device','payload:shortened-device','payload:backslash',
         'payload:collision1','payload:collision2','payload:collision3','payload:trailing',

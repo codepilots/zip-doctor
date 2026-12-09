@@ -30,12 +30,12 @@ Every fix applies to the outer ZIP and to any ZIPs nested inside it, at any dept
 
 ### How the 60-character limit is measured
 
-The limit covers the whole combined path: the outer ZIP's filename, the names
-of any nested ZIPs, and the path to the file, joined with `/`. The Windows
-folder that holds the ZIPs is not counted. For example:
+The limit covers the path inside each outer ZIP: folders, file names, and the
+names of any nested ZIPs, joined with `/`. The outer ZIP's own filename and the
+Windows folder that holds it are not counted. For example, in `outer.zip`:
 
 ```text
-outer.zip/folder/inner.zip/sub/file.txt   <- 39 characters
+folder/inner.zip/sub/file.txt   <- 29 characters
 ```
 
 When shortening, the script:
@@ -43,8 +43,10 @@ When shortening, the script:
 - keeps file extensions, and always keeps `.zip` on nested archives;
 - shares the space between long folder and file names so each stays readable;
 - falls back to very short names only when a path is too deeply nested for
-  readable names to fit;
-- may rename the outer ZIP itself if its filename uses up too much of the limit.
+  readable names to fit.
+
+The outer ZIP is never renamed for length. It is renamed only if its name is
+invalid, for example if it contains a comma.
 
 ## Output
 
